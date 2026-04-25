@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const HostApi = enum {
     alsa,
@@ -31,19 +32,83 @@ fn unsupportedHostApi(os: std.Target.Os.Tag, api: HostApi) noreturn {
 }
 
 pub fn build(b: *std.Build) !void {
-    const pa = b.dependency("portaudio", .{});
-    const pa_root = pa.path(".");
-
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const shared = b.option(bool, "shared", "Create shared library instead of static") orelse false;
-    const lib_root_mod = b.createModule(.{
+    const maybe_host_api_opts = b.option([]const HostApi, "host-api", "Enable specific host audio APIs");
+    const maybe_macos_sdk = b.option([]const u8, "macos-sdk", "Path to macOS SDK");
+
+    // Build the main library
+    const lib = try setupLib(b, target, optimize, shared, maybe_host_api_opts, maybe_macos_sdk);
+    b.installArtifact(lib);
+
+    // Setup Zig modules
+    const pa = b.dependency("portaudio", .{});
+    const portaudio_translate_c = b.addTranslateC(.{
+        .optimize = optimize,
+        .target = target,
+        .root_source_file = pa.path("include/portaudio.h"),
+    });
+    const portaudio_mod_c = portaudio_translate_c.createModule();
+    portaudio_mod_c.linkLibrary(lib);
+
+    const portaudio_mod = b.addModule("portaudio", .{
+        .root_source_file = b.path("portaudio.zig"),
         .target = target,
         .optimize = optimize,
     });
+    portaudio_mod.addImport("portaudio_c", portaudio_mod_c);
+
+    // Tests
+    const root_mod_test = b.addTest(.{
+        .root_module = portaudio_mod,
+    });
+    const root_mod_test_run = b.addRunArtifact(root_mod_test);
+    const test_step = b.step("test", "Run tests");
+    test_step.dependOn(&root_mod_test_run.step);
+
+    // --- Cross-Compilation Check Step ---
+    const check_step = b.step("cross-compile-check", "Check compilation for multiple platforms");
+    const check_targets: []const []const u8 = &.{
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "x86_64-windows-gnu",
+        "x86_64-macos",
+        "aarch64-macos",
+    };
+
+    for (check_targets) |t_str| {
+        var query = std.Target.Query.parse(.{ .arch_os_abi = t_str }) catch unreachable;
+
+        // If it's macOS, explicitly set version to 14.5 (matching lib-rtmidi)
+        if (query.os_tag == .macos) {
+            query.os_version_min = .{ .semver = .{ .major = 14, .minor = 5, .patch = 0 } };
+        }
+
+        const t = b.resolveTargetQuery(query);
+        const check_lib = try setupLib(b, t, optimize, false, maybe_host_api_opts, maybe_macos_sdk);
+        check_step.dependOn(&check_lib.step);
+    }
+}
+
+fn setupLib(
+    b: *std.Build,
+    t: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    shared: bool,
+    host_api_opts: ?[]const HostApi,
+    macos_sdk: ?[]const u8,
+) !*std.Build.Step.Compile {
+    const pa = b.dependency("portaudio", .{});
+    const pa_root = pa.path(".");
+
     const lib = b.addLibrary(.{
         .name = "portaudio",
-        .root_module = lib_root_mod,
+        .root_module = b.createModule(.{
+            .target = t,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
         .linkage = if (shared) .dynamic else .static,
     });
 
@@ -51,25 +116,31 @@ pub fn build(b: *std.Build) !void {
     lib.addIncludePath(pa.path("src/common"));
     lib.installHeadersDirectory(pa.path("include"), "", .{});
     lib.addCSourceFiles(.{ .root = pa_root, .files = src_common });
-    lib.linkLibC();
 
-    const t = lib.rootModuleTarget();
-
-    const host_apis = blk: {
-        const maybe_opts = b.option([]const HostApi, "host-api", "Enable specific host audio APIs");
-        break :blk if (maybe_opts) |opts| opts else switch (t.os.tag) {
-            .macos => HostApi.defaults.macos,
-            .linux => HostApi.defaults.linux,
-            .windows => HostApi.defaults.windows,
-            else => unsupportedOs(t.os.tag),
-        };
+    const host_apis = if (host_api_opts) |opts| opts else switch (t.result.os.tag) {
+        .macos => HostApi.defaults.macos,
+        .linux => HostApi.defaults.linux,
+        .windows => HostApi.defaults.windows,
+        else => unsupportedOs(t.result.os.tag),
     };
 
     var flags = std.ArrayList([]const u8){};
     defer flags.deinit(b.allocator);
 
-    switch (t.os.tag) {
+    const is_cross = t.result.os.tag != builtin.os.tag;
+
+    switch (t.result.os.tag) {
         .macos => {
+            if (macos_sdk) |sdk_root| {
+                const sdk_path_obj = b.path(sdk_root);
+                lib.addFrameworkPath(sdk_path_obj.path(b, "System/Library/Frameworks"));
+                lib.addSystemIncludePath(sdk_path_obj.path(b, "usr/include"));
+            } else {
+                const xcode_frameworks = b.dependency("xcode_frameworks", .{});
+                lib.addFrameworkPath(xcode_frameworks.path("Frameworks"));
+                lib.addSystemIncludePath(xcode_frameworks.path("include"));
+            }
+
             for (host_apis) |api| {
                 switch (api) {
                     .coreaudio => {
@@ -81,14 +152,56 @@ pub fn build(b: *std.Build) !void {
                         lib.linkFramework("CoreAudio");
                         lib.linkFramework("CoreServices");
                     },
-                    else => unsupportedHostApi(t.os.tag, api),
+                    else => unsupportedHostApi(t.result.os.tag, api),
                 }
             }
             lib.addIncludePath(pa.path("src/os/unix"));
             lib.addCSourceFiles(.{ .root = pa_root, .files = src_os_unix, .flags = flags.items });
         },
         .linux => {
-            for (host_apis) |api| {
+            var actual_host_apis = std.ArrayList(HostApi){};
+            defer actual_host_apis.deinit(b.allocator);
+
+            if (is_cross) {
+                const arch_name = switch (t.result.cpu.arch) {
+                    .x86_64 => "x86_64-linux-gnu",
+                    .aarch64 => "aarch64-linux-gnu",
+                    else => unreachable,
+                };
+
+                // Try to find ALSA in vendor/linux-sdk
+                const alsa_root = b.path(b.fmt("vendor/linux-sdk/{s}/alsa", .{arch_name}));
+                const has_alsa = if (std.fs.cwd().openDir(alsa_root.getPath(b), .{})) |_| true else |_| false;
+
+                if (has_alsa) {
+                    lib.addSystemIncludePath(alsa_root.path(b, "usr/include"));
+                    lib.addLibraryPath(alsa_root.path(b, b.fmt("usr/lib/{s}", .{arch_name})));
+                }
+
+                // Try to find PulseAudio
+                const pulse_root = b.path(b.fmt("vendor/linux-sdk/{s}/pulse", .{arch_name}));
+                const has_pulse = if (std.fs.cwd().openDir(pulse_root.getPath(b), .{})) |_| true else |_| false;
+                if (has_pulse) {
+                    lib.addSystemIncludePath(pulse_root.path(b, "usr/include"));
+                    lib.addLibraryPath(pulse_root.path(b, b.fmt("usr/lib/{s}", .{arch_name})));
+                }
+
+                for (host_apis) |api| {
+                    if (api == .alsa and !has_alsa) {
+                        std.log.warn("ALSA headers not found for {s}, skipping ALSA support", .{arch_name});
+                        continue;
+                    }
+                    if (api == .pulseaudio and !has_pulse) {
+                        std.log.warn("PulseAudio headers not found for {s}, skipping Pulse support", .{arch_name});
+                        continue;
+                    }
+                    try actual_host_apis.append(b.allocator, api);
+                }
+            } else {
+                for (host_apis) |api| try actual_host_apis.append(b.allocator, api);
+            }
+
+            for (actual_host_apis.items) |api| {
                 switch (api) {
                     .alsa => {
                         try flags.append(b.allocator, "-DPA_USE_ALSA=1");
@@ -96,11 +209,11 @@ pub fn build(b: *std.Build) !void {
                         lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_alsa });
                         lib.linkSystemLibrary("asound");
                     },
-                    .asihpi => {
-                        try flags.append(b.allocator, "-DPA_USE_ASIHPI=1");
-                        lib.addIncludePath(pa.path("src/hostapi/asihpi"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_asihpi });
-                        lib.linkSystemLibrary("asihpi");
+                    .pulseaudio => {
+                        try flags.append(b.allocator, "-DPA_USE_PULSEAUDIO=1");
+                        lib.addIncludePath(pa.path("src/hostapi/pulseaudio"));
+                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_pulseaudio });
+                        lib.linkSystemLibrary("pulse");
                     },
                     .jack => {
                         try flags.append(b.allocator, "-DPA_USE_JACK=1");
@@ -113,13 +226,7 @@ pub fn build(b: *std.Build) !void {
                         lib.addIncludePath(pa.path("src/hostapi/oss"));
                         lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_oss });
                     },
-                    .pulseaudio => {
-                        try flags.append(b.allocator, "-DPA_USE_PULSEAUDIO=1");
-                        lib.addIncludePath(pa.path("src/hostapi/pulseaudio"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_pulseaudio });
-                        lib.linkSystemLibrary("pulse");
-                    },
-                    else => unsupportedHostApi(t.os.tag, api),
+                    else => unsupportedHostApi(t.result.os.tag, api),
                 }
             }
             lib.addIncludePath(pa.path("src/os/unix"));
@@ -128,35 +235,22 @@ pub fn build(b: *std.Build) !void {
         .windows => {
             for (host_apis) |api| {
                 switch (api) {
-                    .asio => {
-                        // lib.addIncludePath(pa.path("src/hostapi/asio"));
-                        // try flags.append("-DPA_USE_ASIO=1");
-                        // lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_asio, .flags = flags.items });
-                        // lib.linkLibCpp();
-                        std.log.err("TODO: ASIO on Windows", .{});
-                        std.process.exit(1);
+                    .wasapi => {
+                        try flags.append(b.allocator, "-DPA_USE_WASAPI=1");
+                        lib.addIncludePath(pa.path("src/hostapi/wasapi"));
+                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_wasapi });
                     },
                     .dsound => {
                         try flags.append(b.allocator, "-DPA_USE_DS=1");
                         lib.addIncludePath(pa.path("src/hostapi/dsound"));
                         lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_dsound });
                     },
-                    .wasapi => {
-                        try flags.append(b.allocator, "-DPA_USE_WASAPI=1");
-                        lib.addIncludePath(pa.path("src/hostapi/wasapi"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_wasapi });
-                    },
-                    .wdmks => {
-                        try flags.append(b.allocator, "-DPA_USE_WDMKS=1");
-                        lib.addIncludePath(pa.path("src/hostapi/wdmks"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_wdmks });
-                    },
                     .wmme => {
                         try flags.append(b.allocator, "-DPA_USE_WMME=1");
                         lib.addIncludePath(pa.path("src/hostapi/wmme"));
                         lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_wmme });
                     },
-                    else => unsupportedHostApi(t.os.tag, api),
+                    else => unsupportedHostApi(t.result.os.tag, api),
                 }
             }
             lib.addIncludePath(pa.path("src/os/win"));
@@ -164,30 +258,10 @@ pub fn build(b: *std.Build) !void {
             lib.linkSystemLibrary("winmm");
             lib.linkSystemLibrary("ole32");
         },
-        else => unsupportedOs(t.os.tag),
+        else => unsupportedOs(t.result.os.tag),
     }
-    b.installArtifact(lib);
 
-    const portaudio_translate_c = b.addTranslateC(.{
-        .optimize = optimize,
-        .target = target,
-        .root_source_file = pa.path("include/portaudio.h"),
-    });
-    const portaudio_mod = portaudio_translate_c.createModule();
-    portaudio_mod.linkLibrary(lib);
-    const root_mod = b.addModule("portaudio", .{
-        .root_source_file = b.path("portaudio.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    root_mod.addImport("portaudio_c", portaudio_mod);
-
-    const root_mod_test = b.addTest(.{
-        .root_module = root_mod,
-    });
-    const root_mod_test_run = b.addRunArtifact(root_mod_test);
-    const test_step = b.step("test", "test");
-    test_step.dependOn(&root_mod_test_run.step);
+    return lib;
 }
 
 const src_common = &.{
@@ -226,11 +300,6 @@ const src_hostapi_alsa = &.{
 const src_hostapi_asihpi = &.{
     "src/hostapi/asihpi/pa_linux_asihpi.c",
 };
-
-// const src_hostapi_asio = &.{
-//     "src/hostapi/asio/iasiothiscallresolver.cpp",
-//     "src/hostapi/asio/pa_asio.cpp",
-// };
 
 const src_hostapi_coreaudio = &.{
     "src/hostapi/coreaudio/pa_mac_core.c",

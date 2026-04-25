@@ -7,6 +7,10 @@
             .url = "git+https://github.com/PortAudio/portaudio.git?ref=master#57aa393109ec996799d3a5846c9ecb0a65b64644",
             .hash = "N-V-__8AALlCbABBhqFroh3Y_GcXVO9OMn7D23y-V2GmyfVZ",
         },
+        .xcode_frameworks = .{
+            .url = "git+https://codeberg.org/brodo/xcode-frameworks#5409ad866587de1b5670c2e94dfe46a95230d3e2",
+            .hash = "xcode_frameworks-0.0.0-VCh8grYYXAfTa0GCiNcepI3xiZ6cvS3-_TwbJw_4MJuG",
+        },
     },
     .fingerprint = 0x2a7a2a316f30fe5a, // Changing this has security and trust implications.
     .paths = .{
