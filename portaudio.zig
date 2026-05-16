@@ -370,5 +370,4 @@ test "play sine" {
 }
 test "test all refs" {
     std.testing.refAllDecls(@This());
-    std.log.warn("hello world", .{});
 }
