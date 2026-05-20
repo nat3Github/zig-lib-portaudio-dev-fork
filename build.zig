@@ -102,20 +102,21 @@ fn setupLib(
     const pa = b.dependency("portaudio", .{});
     const pa_root = pa.path(".");
 
+    const lib_mod = b.createModule(.{
+        .target = t,
+        .optimize = optimize,
+        .link_libc = true,
+    });
     const lib = b.addLibrary(.{
         .name = "portaudio",
-        .root_module = b.createModule(.{
-            .target = t,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
+        .root_module = lib_mod,
         .linkage = if (shared) .dynamic else .static,
     });
 
-    lib.addIncludePath(pa.path("include"));
-    lib.addIncludePath(pa.path("src/common"));
+    lib_mod.addIncludePath(pa.path("include"));
+    lib_mod.addIncludePath(pa.path("src/common"));
     lib.installHeadersDirectory(pa.path("include"), "", .{});
-    lib.addCSourceFiles(.{ .root = pa_root, .files = src_common });
+    lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_common });
 
     const host_apis = if (host_api_opts) |opts| opts else switch (t.result.os.tag) {
         .macos => HostApi.defaults.macos,
@@ -124,7 +125,7 @@ fn setupLib(
         else => unsupportedOs(t.result.os.tag),
     };
 
-    var flags = std.ArrayList([]const u8){};
+    var flags = std.ArrayList([]const u8).empty;
     defer flags.deinit(b.allocator);
 
     const is_cross = t.result.os.tag != builtin.os.tag;
@@ -133,33 +134,33 @@ fn setupLib(
         .macos => {
             if (macos_sdk) |sdk_root| {
                 const sdk_path_obj = b.path(sdk_root);
-                lib.addFrameworkPath(sdk_path_obj.path(b, "System/Library/Frameworks"));
-                lib.addSystemIncludePath(sdk_path_obj.path(b, "usr/include"));
+                lib_mod.addFrameworkPath(sdk_path_obj.path(b, "System/Library/Frameworks"));
+                lib_mod.addSystemIncludePath(sdk_path_obj.path(b, "usr/include"));
             } else {
                 const xcode_frameworks = b.dependency("xcode_frameworks", .{});
-                lib.addFrameworkPath(xcode_frameworks.path("Frameworks"));
-                lib.addSystemIncludePath(xcode_frameworks.path("include"));
+                lib_mod.addFrameworkPath(xcode_frameworks.path("Frameworks"));
+                lib_mod.addSystemIncludePath(xcode_frameworks.path("include"));
             }
 
             for (host_apis) |api| {
                 switch (api) {
                     .coreaudio => {
                         try flags.append(b.allocator, "-DPA_USE_COREAUDIO=1");
-                        lib.addIncludePath(pa.path("src/hostapi/coreaudio"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_coreaudio });
-                        lib.linkFramework("AudioToolbox");
-                        lib.linkFramework("AudioUnit");
-                        lib.linkFramework("CoreAudio");
-                        lib.linkFramework("CoreServices");
+                        lib_mod.addIncludePath(pa.path("src/hostapi/coreaudio"));
+                        lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_coreaudio });
+                        lib_mod.linkFramework("AudioToolbox", .{});
+                        lib_mod.linkFramework("AudioUnit", .{});
+                        lib_mod.linkFramework("CoreAudio", .{});
+                        lib_mod.linkFramework("CoreServices", .{});
                     },
                     else => unsupportedHostApi(t.result.os.tag, api),
                 }
             }
-            lib.addIncludePath(pa.path("src/os/unix"));
-            lib.addCSourceFiles(.{ .root = pa_root, .files = src_os_unix, .flags = flags.items });
+            lib_mod.addIncludePath(pa.path("src/os/unix"));
+            lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_os_unix, .flags = flags.items });
         },
         .linux => {
-            var actual_host_apis = std.ArrayList(HostApi){};
+            var actual_host_apis = std.ArrayList(HostApi).empty;
             defer actual_host_apis.deinit(b.allocator);
 
             if (is_cross) {
@@ -171,19 +172,19 @@ fn setupLib(
 
                 // Try to find ALSA in vendor/linux-sdk
                 const alsa_root = b.path(b.fmt("vendor/linux-sdk/{s}/alsa", .{arch_name}));
-                const has_alsa = if (std.fs.cwd().openDir(alsa_root.getPath(b), .{})) |_| true else |_| false;
+                const has_alsa = if (std.Io.Dir.cwd().openDir(b.graph.io, alsa_root.getPath(b), .{})) |_| true else |_| false;
 
                 if (has_alsa) {
-                    lib.addSystemIncludePath(alsa_root.path(b, "usr/include"));
-                    lib.addLibraryPath(alsa_root.path(b, b.fmt("usr/lib/{s}", .{arch_name})));
+                    lib_mod.addSystemIncludePath(alsa_root.path(b, "usr/include"));
+                    lib_mod.addLibraryPath(alsa_root.path(b, b.fmt("usr/lib/{s}", .{arch_name})));
                 }
 
                 // Try to find PulseAudio
                 const pulse_root = b.path(b.fmt("vendor/linux-sdk/{s}/pulse", .{arch_name}));
-                const has_pulse = if (std.fs.cwd().openDir(pulse_root.getPath(b), .{})) |_| true else |_| false;
+                const has_pulse = if (std.Io.Dir.cwd().openDir(b.graph.io, pulse_root.getPath(b), .{})) |_| true else |_| false;
                 if (has_pulse) {
-                    lib.addSystemIncludePath(pulse_root.path(b, "usr/include"));
-                    lib.addLibraryPath(pulse_root.path(b, b.fmt("usr/lib/{s}", .{arch_name})));
+                    lib_mod.addSystemIncludePath(pulse_root.path(b, "usr/include"));
+                    lib_mod.addLibraryPath(pulse_root.path(b, b.fmt("usr/lib/{s}", .{arch_name})));
                 }
 
                 for (host_apis) |api| {
@@ -205,58 +206,58 @@ fn setupLib(
                 switch (api) {
                     .alsa => {
                         try flags.append(b.allocator, "-DPA_USE_ALSA=1");
-                        lib.addIncludePath(pa.path("src/hostapi/alsa"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_alsa });
-                        lib.linkSystemLibrary("asound");
+                        lib_mod.addIncludePath(pa.path("src/hostapi/alsa"));
+                        lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_alsa });
+                        lib_mod.linkSystemLibrary("asound", .{});
                     },
                     .pulseaudio => {
                         try flags.append(b.allocator, "-DPA_USE_PULSEAUDIO=1");
-                        lib.addIncludePath(pa.path("src/hostapi/pulseaudio"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_pulseaudio });
-                        lib.linkSystemLibrary("pulse");
+                        lib_mod.addIncludePath(pa.path("src/hostapi/pulseaudio"));
+                        lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_pulseaudio });
+                        lib_mod.linkSystemLibrary("pulse", .{});
                     },
                     .jack => {
                         try flags.append(b.allocator, "-DPA_USE_JACK=1");
-                        lib.addIncludePath(pa.path("src/hostapi/jack"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_jack });
-                        lib.linkSystemLibrary("jack");
+                        lib_mod.addIncludePath(pa.path("src/hostapi/jack"));
+                        lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_jack });
+                        lib_mod.linkSystemLibrary("jack", .{});
                     },
                     .oss => {
                         try flags.append(b.allocator, "-DPA_USE_OSS=1");
-                        lib.addIncludePath(pa.path("src/hostapi/oss"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_oss });
+                        lib_mod.addIncludePath(pa.path("src/hostapi/oss"));
+                        lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_oss });
                     },
                     else => unsupportedHostApi(t.result.os.tag, api),
                 }
             }
-            lib.addIncludePath(pa.path("src/os/unix"));
-            lib.addCSourceFiles(.{ .root = pa_root, .files = src_os_unix, .flags = flags.items });
+            lib_mod.addIncludePath(pa.path("src/os/unix"));
+            lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_os_unix, .flags = flags.items });
         },
         .windows => {
             for (host_apis) |api| {
                 switch (api) {
                     .wasapi => {
                         try flags.append(b.allocator, "-DPA_USE_WASAPI=1");
-                        lib.addIncludePath(pa.path("src/hostapi/wasapi"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_wasapi });
+                        lib_mod.addIncludePath(pa.path("src/hostapi/wasapi"));
+                        lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_wasapi });
                     },
                     .dsound => {
                         try flags.append(b.allocator, "-DPA_USE_DS=1");
-                        lib.addIncludePath(pa.path("src/hostapi/dsound"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_dsound });
+                        lib_mod.addIncludePath(pa.path("src/hostapi/dsound"));
+                        lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_dsound });
                     },
                     .wmme => {
                         try flags.append(b.allocator, "-DPA_USE_WMME=1");
-                        lib.addIncludePath(pa.path("src/hostapi/wmme"));
-                        lib.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_wmme });
+                        lib_mod.addIncludePath(pa.path("src/hostapi/wmme"));
+                        lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_hostapi_wmme });
                     },
                     else => unsupportedHostApi(t.result.os.tag, api),
                 }
             }
-            lib.addIncludePath(pa.path("src/os/win"));
-            lib.addCSourceFiles(.{ .root = pa_root, .files = src_os_win, .flags = flags.items });
-            lib.linkSystemLibrary("winmm");
-            lib.linkSystemLibrary("ole32");
+            lib_mod.addIncludePath(pa.path("src/os/win"));
+            lib_mod.addCSourceFiles(.{ .root = pa_root, .files = src_os_win, .flags = flags.items });
+            lib_mod.linkSystemLibrary("winmm", .{});
+            lib_mod.linkSystemLibrary("ole32", .{});
         },
         else => unsupportedOs(t.result.os.tag),
     }
