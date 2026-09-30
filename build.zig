@@ -36,28 +36,18 @@ pub fn build(b: *std.Build) !void {
     const optimize = b.standardOptimizeOption(.{});
     const shared = b.option(bool, "shared", "Create shared library instead of static") orelse false;
     const maybe_host_api_opts = b.option([]const HostApi, "host-api", "Enable specific host audio APIs");
-    const maybe_macos_sdk = b.option([]const u8, "macos-sdk", "Path to macOS SDK");
+    const maybe_sysroot = b.option([]const u8, "sysroot", "Path to macOS SDK sysroot (required when cross-compiling for macOS)");
 
-    // Build the main library
-    const lib = try setupLib(b, target, optimize, shared, maybe_host_api_opts, maybe_macos_sdk);
+    const lib = try setupLib(b, target, optimize, shared, maybe_host_api_opts, maybe_sysroot);
     b.installArtifact(lib);
 
     // Setup Zig modules
-    const pa = b.dependency("portaudio", .{});
-    const portaudio_translate_c = b.addTranslateC(.{
-        .optimize = optimize,
-        .target = target,
-        .root_source_file = pa.path("include/portaudio.h"),
-    });
-    const portaudio_mod_c = portaudio_translate_c.createModule();
-    portaudio_mod_c.linkLibrary(lib);
-
     const portaudio_mod = b.addModule("portaudio", .{
         .root_source_file = b.path("portaudio.zig"),
         .target = target,
         .optimize = optimize,
     });
-    portaudio_mod.addImport("portaudio_c", portaudio_mod_c);
+    portaudio_mod.linkLibrary(lib);
 
     // Tests
     const root_mod_test = b.addTest(.{
@@ -86,7 +76,7 @@ pub fn build(b: *std.Build) !void {
         }
 
         const t = b.resolveTargetQuery(query);
-        const check_lib = try setupLib(b, t, optimize, false, maybe_host_api_opts, maybe_macos_sdk);
+        const check_lib = try setupLib(b, t, optimize, false, maybe_host_api_opts, maybe_sysroot);
         check_step.dependOn(&check_lib.step);
     }
 }
@@ -97,7 +87,7 @@ fn setupLib(
     optimize: std.builtin.OptimizeMode,
     shared: bool,
     host_api_opts: ?[]const HostApi,
-    macos_sdk: ?[]const u8,
+    sysroot: ?[]const u8,
 ) !*std.Build.Step.Compile {
     const pa = b.dependency("portaudio", .{});
     const pa_root = pa.path(".");
@@ -132,14 +122,14 @@ fn setupLib(
 
     switch (t.result.os.tag) {
         .macos => {
-            if (macos_sdk) |sdk_root| {
-                const sdk_path_obj = b.path(sdk_root);
-                lib_mod.addFrameworkPath(sdk_path_obj.path(b, "System/Library/Frameworks"));
-                lib_mod.addSystemIncludePath(sdk_path_obj.path(b, "usr/include"));
-            } else {
-                const xcode_frameworks = b.dependency("xcode_frameworks", .{});
-                lib_mod.addFrameworkPath(xcode_frameworks.path("Frameworks"));
-                lib_mod.addSystemIncludePath(xcode_frameworks.path("include"));
+            if (is_cross) {
+                const sdk_root = sysroot orelse {
+                    std.log.err("cross-compiling for macOS requires -Dsysroot=<path to MacOSX.sdk>", .{});
+                    std.process.exit(1);
+                };
+                const sdk_path: std.Build.LazyPath = .{ .cwd_relative = sdk_root };
+                lib_mod.addFrameworkPath(sdk_path.path(b, "System/Library/Frameworks"));
+                lib_mod.addSystemIncludePath(sdk_path.path(b, "usr/include"));
             }
 
             for (host_apis) |api| {

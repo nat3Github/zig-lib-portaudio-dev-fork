@@ -4,12 +4,8 @@
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .portaudio = .{
-            .url = "git+https://github.com/PortAudio/portaudio.git?ref=master#57aa393109ec996799d3a5846c9ecb0a65b64644",
-            .hash = "N-V-__8AALlCbABBhqFroh3Y_GcXVO9OMn7D23y-V2GmyfVZ",
-        },
-        .xcode_frameworks = .{
-            .url = "git+https://codeberg.org/brodo/xcode-frameworks#5409ad866587de1b5670c2e94dfe46a95230d3e2",
-            .hash = "xcode_frameworks-0.0.0-VCh8grYYXAfTa0GCiNcepI3xiZ6cvS3-_TwbJw_4MJuG",
+            .url = "git+https://github.com/PortAudio/portaudio.git?ref=master#17967f32de95f2179e7f7caa9632a79c5d59a2ea",
+            .hash = "N-V-__8AAADmcgCzzwTw0Z9yy4yLDRtaJa4qunNA_Dkn-eCu",
         },
     },
     .fingerprint = 0x2a7a2a316f30fe5a, // Changing this has security and trust implications.

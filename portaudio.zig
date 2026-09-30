@@ -2,8 +2,148 @@ const std = @import("std");
 const assert = std.debug.assert;
 const expect = std.debug.expect;
 const panic = std.debug.panic;
-const Allocator = std.mem.Allocator;
-pub const c = @import("portaudio_c");
+
+pub const c = struct {
+    pub const PaError = c_int;
+    pub const paNoError: PaError = 0;
+    pub const paNotInitialized: PaError = -10000;
+    pub const paUnanticipatedHostError: PaError = -9999;
+    pub const paInvalidChannelCount: PaError = -9998;
+    pub const paInvalidSampleRate: PaError = -9997;
+    pub const paInvalidDevice: PaError = -9996;
+    pub const paInvalidFlag: PaError = -9995;
+    pub const paSampleFormatNotSupported: PaError = -9994;
+    pub const paBadIODeviceCombination: PaError = -9993;
+    pub const paInsufficientMemory: PaError = -9992;
+    pub const paBufferTooBig: PaError = -9991;
+    pub const paBufferTooSmall: PaError = -9990;
+    pub const paNullCallback: PaError = -9989;
+    pub const paBadStreamPtr: PaError = -9988;
+    pub const paTimedOut: PaError = -9987;
+    pub const paInternalError: PaError = -9986;
+    pub const paDeviceUnavailable: PaError = -9985;
+    pub const paIncompatibleHostApiSpecificStreamInfo: PaError = -9984;
+    pub const paStreamIsStopped: PaError = -9983;
+    pub const paStreamIsNotStopped: PaError = -9982;
+    pub const paInputOverflowed: PaError = -9981;
+    pub const paOutputUnderflowed: PaError = -9980;
+    pub const paHostApiNotFound: PaError = -9979;
+    pub const paInvalidHostApi: PaError = -9978;
+    pub const paCanNotReadFromACallbackStream: PaError = -9977;
+    pub const paCanNotWriteToACallbackStream: PaError = -9976;
+    pub const paCanNotReadFromAnOutputOnlyStream: PaError = -9975;
+    pub const paCanNotWriteToAnInputOnlyStream: PaError = -9974;
+    pub const paIncompatibleStreamHostApi: PaError = -9973;
+    pub const paBadBufferPtr: PaError = -9972;
+    pub const paCanNotInitializeRecursively: PaError = -9971;
+
+    pub const PaTime = f64;
+    pub const PaDeviceIndex = c_int;
+    pub const PaHostApiIndex = c_int;
+    pub const PaHostApiTypeId = c_int;
+    pub const PaSampleFormat = c_ulong;
+    pub const paFloat32: PaSampleFormat = 0x00000001;
+    pub const paInt32: PaSampleFormat = 0x00000002;
+    pub const paInt24: PaSampleFormat = 0x00000004;
+    pub const paInt16: PaSampleFormat = 0x00000008;
+    pub const paInt8: PaSampleFormat = 0x00000010;
+
+    pub const PaStreamFlags = c_ulong;
+    pub const paNoFlag: PaStreamFlags = 0;
+
+    pub const PaStreamCallbackFlags = c_ulong;
+
+    pub const paContinue: c_int = 0;
+    pub const paComplete: c_int = 1;
+    pub const paAbort: c_int = 2;
+
+    pub const PaStream = opaque {};
+
+    pub const struct_PaHostApiInfo = extern struct {
+        structVersion: c_int,
+        type: PaHostApiTypeId,
+        name: [*c]const u8,
+        deviceCount: c_int,
+        defaultInputDevice: PaDeviceIndex,
+        defaultOutputDevice: PaDeviceIndex,
+    };
+    pub const PaHostApiInfo = struct_PaHostApiInfo;
+
+    pub const struct_PaDeviceInfo = extern struct {
+        structVersion: c_int,
+        name: [*c]const u8,
+        hostApi: PaHostApiIndex,
+        maxInputChannels: c_int,
+        maxOutputChannels: c_int,
+        defaultLowInputLatency: PaTime,
+        defaultLowOutputLatency: PaTime,
+        defaultHighInputLatency: PaTime,
+        defaultHighOutputLatency: PaTime,
+        defaultSampleRate: f64,
+    };
+    pub const PaDeviceInfo = struct_PaDeviceInfo;
+
+    pub const PaStreamParameters = extern struct {
+        device: PaDeviceIndex,
+        channelCount: c_int,
+        sampleFormat: PaSampleFormat,
+        suggestedLatency: PaTime,
+        hostApiSpecificStreamInfo: ?*anyopaque,
+    };
+
+    pub const PaStreamCallbackTimeInfo = extern struct {
+        inputBufferAdcTime: PaTime,
+        currentTime: PaTime,
+        outputBufferDacTime: PaTime,
+    };
+
+    pub const struct_PaStreamInfo = extern struct {
+        structVersion: c_int,
+        inputLatency: PaTime,
+        outputLatency: PaTime,
+        sampleRate: f64,
+    };
+    pub const PaStreamInfo = struct_PaStreamInfo;
+
+    pub const PaStreamCallback = *const fn (
+        input: ?*const anyopaque,
+        output: ?*anyopaque,
+        frameCount: c_ulong,
+        timeInfo: [*c]const PaStreamCallbackTimeInfo,
+        statusFlags: PaStreamCallbackFlags,
+        userData: ?*anyopaque,
+    ) callconv(.c) c_int;
+
+    pub extern fn Pa_Initialize() PaError;
+    pub extern fn Pa_Terminate() PaError;
+    pub extern fn Pa_GetHostApiCount() PaHostApiIndex;
+    pub extern fn Pa_GetHostApiInfo(hostApi: PaHostApiIndex) ?*const PaHostApiInfo;
+    pub extern fn Pa_GetDeviceCount() PaDeviceIndex;
+    pub extern fn Pa_GetDeviceInfo(device: PaDeviceIndex) ?*const PaDeviceInfo;
+    pub extern fn Pa_GetDefaultInputDevice() PaDeviceIndex;
+    pub extern fn Pa_GetDefaultOutputDevice() PaDeviceIndex;
+    pub extern fn Pa_OpenStream(
+        stream: *?*PaStream,
+        inputParameters: ?*const PaStreamParameters,
+        outputParameters: ?*const PaStreamParameters,
+        sampleRate: f64,
+        framesPerBuffer: c_ulong,
+        streamFlags: PaStreamFlags,
+        streamCallback: ?PaStreamCallback,
+        userData: ?*anyopaque,
+    ) PaError;
+    pub extern fn Pa_StartStream(stream: *PaStream) PaError;
+    pub extern fn Pa_StopStream(stream: *PaStream) PaError;
+    pub extern fn Pa_AbortStream(stream: *PaStream) PaError;
+    pub extern fn Pa_CloseStream(stream: *PaStream) PaError;
+    pub extern fn Pa_IsStreamActive(stream: *PaStream) PaError;
+    pub extern fn Pa_IsStreamStopped(stream: *PaStream) PaError;
+    pub extern fn Pa_GetStreamInfo(stream: *PaStream) ?*const PaStreamInfo;
+    pub extern fn Pa_GetStreamTime(stream: *PaStream) PaTime;
+    pub extern fn Pa_GetStreamCpuLoad(stream: *PaStream) f64;
+};
+
+pub const DeviceInfo = c.PaDeviceInfo;
 
 pub const PortAudio = @This();
 fn errify_print(err: c.PaError) !void {
@@ -178,7 +318,6 @@ pub const TStreamF32 = struct {
     };
     stream: Stream,
     user_data: UserData,
-    alloc: Allocator,
 
     fn callback(
         in_ptr: ?*const anyopaque,
@@ -192,10 +331,7 @@ pub const TStreamF32 = struct {
         const ud = @as(*UserData, @ptrCast(@alignCast(user_data)));
         const frames: usize = @intCast(cframes);
 
-        const in_p: [*]f32 = @ptrCast(@alignCast(out_ptr));
-        var in_slc: []f32 = undefined;
-        in_slc.len = frames * ud.in_channels;
-        in_slc.ptr = in_p;
+        const in_slc = @as([*]const f32, @ptrCast(@alignCast(in_ptr.?)))[0 .. frames * ud.in_channels];
 
         const out_p: [*]f32 = @ptrCast(@alignCast(out_ptr));
         var out_slice: []f32 = undefined;
@@ -208,7 +344,6 @@ pub const TStreamF32 = struct {
     pub fn init(
         self: *@This(),
         t: *anyopaque,
-        /// *T, input interleaved, output interleaved, frames
         t_callback: *const fn (*anyopaque, []const f32, []f32, usize) void,
         flags: ?c.PaStreamFlags,
         in_device_idx: usize,
@@ -232,12 +367,14 @@ pub const TStreamF32 = struct {
                 .sampleFormat = c.paFloat32,
                 .suggestedLatency = 0,
                 .device = @intCast(in_device_idx),
+                .hostApiSpecificStreamInfo = null,
             },
             .output_params = .{
                 .channelCount = @intCast(out_channels),
                 .sampleFormat = c.paFloat32,
                 .suggestedLatency = 0,
                 .device = @intCast(out_device_idx),
+                .hostApiSpecificStreamInfo = null,
             },
             .srate = srate,
         };
